@@ -457,7 +457,7 @@ export function useMarketGroupsBackup(c: MarketGroupsBackupIn) {
 
   // The market itself stays out of the batch: its update reloads this page
   // mid-run, which would strand the remaining items.
-  const selfName = installed['dshmarket'] !== undefined ? 'dshmarket' : 'dsh-market'
+  const selfName = installed['testagent-dsh-market'] !== undefined ? 'testagent-dsh-market' : installed['dshmarket'] !== undefined ? 'dshmarket' : 'dsh-market'
   const updatableNames = Object.keys(installed).filter(
     name => name !== selfName
       && !effectiveDisabledSet.has(name)

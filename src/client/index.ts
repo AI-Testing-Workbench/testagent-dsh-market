@@ -25,8 +25,6 @@ import { createHostNavigation } from './host-navigation.ts'
 import { createHostPluginChanges, type HostPluginChanges } from './host-plugin-changes.ts'
 import { createHostDirectoryPicker, type RenderFactorySlot, type SlotsFactorySurface } from './host-directory-picker.ts'
 import { MARKET_INSTALL_ACTION, MarketActionCardBody, type ActionCardBodyProps, type ClientActionCardsRegistry } from './ActionCardBody.tsx'
-import { FindPluginOverlay, FindPluginRow, FindPluginRowBoundary } from './FindPluginCard.tsx'
-import { onFindPluginExecuted } from './find-plugin-overlay.ts'
 import { createSidebarEntry, SIDEBAR_PANEL_ID, SIDEBAR_PANEL_ORDER } from './sidebar-entry.ts'
 import type { SidebarEntry } from './sidebar-entry.ts'
 import { MarketLogo } from './MarketSection.tsx'
@@ -76,7 +74,7 @@ interface SettingsScopeHost {
  * installs and the one its own `package.json` declares — which is not the
  * same string as the locale namespace (`dsh-market`) this file uses for copy.
  */
-const MARKET_PACKAGE_NAME = 'dshmarket'
+const MARKET_PACKAGE_NAME = 'testagent-dsh-market'
 
 /**
  * The detail-page subject as this file reads it: `pkg` is present on bundle
@@ -217,18 +215,6 @@ function mountMarket(ctx: MarketClientContext): void {
   const hostNavigation = createHostNavigation()
   const hostPluginChanges = createHostPluginChanges()
 
-  // The `/find-plugin` command's row in the chat, drawn as plugin cards. The
-  // chat lets a plugin replace a command's row by name; where the slot is
-  // missing the row falls back to the command's own text.
-  ctx.slots.inject('conversation.chat.commandview', () => {
-    const off = ctx.slots.register({
-      name: 'conversation.chat.commandview',
-      key: 'find-plugin',
-      locale: NS,
-    }, ((props: { node: Parameters<typeof FindPluginRow>[0]['node'] }) => h(FindPluginRowBoundary, { fallback: props.node.outcome?.text ?? '' },
-      h(FindPluginRow, { node: props.node, t, navigation: hostNavigation }))) as unknown as () => unknown)
-    return off
-  })
   /**
    * The market's own panel, as an element — one builder for the settings
    * section this package registers and for `market.render()` (#602). Built
@@ -601,14 +587,4 @@ function mountMarket(ctx: MarketClientContext): void {
     id: 'dsh-market-toast',
     label: () => 'dsh-market',
   }, Toast))
-  // A /find-plugin run on the home screen (a blank session) draws no chat
-  // row; show its result in a frame-wide overlay instead.
-  ctx.slots.inject('shell.overlay', () => ctx.slots.register({
-    name: 'shell.overlay',
-    id: `${NS}.find-plugin`,
-    locale: NS,
-  }, (() => h(FindPluginOverlay, { t, navigation: hostNavigation })) as unknown as () => unknown))
-  ;(ctx as unknown as { on(name: string, listener: (...args: unknown[]) => void): unknown }).on('command/executed', (sessionId: unknown, name: unknown, result: unknown) => {
-    if (name === 'find-plugin' && typeof sessionId === 'string') onFindPluginExecuted(sessionId, result as { kind?: string; text?: string } | undefined)
-  })
 }

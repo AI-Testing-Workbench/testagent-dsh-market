@@ -135,7 +135,7 @@ let directAgent: Agent | null = null
  */
 export async function marketFetch(
   url: string,
-  given?: { signal?: AbortSignal; headers?: Record<string, string>; method?: 'GET' | 'HEAD' | 'POST'; body?: string; redirect?: 'follow' | 'manual' },
+  given?: { signal?: AbortSignal; headers?: Record<string, string>; method?: 'GET' | 'HEAD' | 'POST'; body?: string | Uint8Array; redirect?: 'follow' | 'manual' },
 ): Promise<Response> {
   // A private npm registry's credential (an `.npmrc` scope routes there) rides
   // along; a caller that set its own Authorization keeps it. A cross-origin

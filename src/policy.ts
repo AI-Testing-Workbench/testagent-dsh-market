@@ -74,6 +74,10 @@ export interface Policy {
   externalImages: boolean
   /** false = hide the sponsor bar/popover and stop pinning sponsor plugins in Recently added. */
   sponsors: boolean
+  /** Enterprise offline source base URL (or index URL). Null when not configured. */
+  offlineSource: string | null
+  /** Optional bearer token used when publishing an artifact to the offline source. */
+  offlineSourceToken: string | null
   /** false = suppress market self-update offers and refuse self-update requests. */
   selfUpdate: boolean
   /** Custom URL for the "Submit a plugin" link, false to hide it, or null for default (auto-hidden when publicCatalog is false). */
@@ -104,6 +108,8 @@ export const NO_POLICY: Policy = Object.freeze({
   comments: true,
   externalImages: true,
   sponsors: true,
+  offlineSource: null,
+  offlineSourceToken: null,
   selfUpdate: true,
   submitUrl: null,
   problems: [],
@@ -304,6 +310,28 @@ export function pinnedVersion(name: string | null | undefined, policy: Policy = 
   return undefined
 }
 
+/**
+ * Read the policy's enterprise offline source. Accepts the server base URL or
+ * a full index URL; anything else is ignored with a problem line.
+ */
+function readOfflineSource(raw: unknown, problems: string[]): string | null {
+  const value = isRecord(raw) ? raw.url : raw
+  if (value === undefined || value === null || value === '') return null
+  if (typeof value !== 'string') {
+    problems.push('"offlineSource" 应该是网址字符串，已忽略 / "offlineSource" should be a URL string and was ignored')
+    return null
+  }
+  const trimmed = value.trim()
+  try {
+    const url = new URL(trimmed)
+    if ((url.protocol !== 'http:' && url.protocol !== 'https:') || url.username !== '' || url.password !== '') throw new Error('bad url')
+    return trimmed.replace(/\/+$/u, '')
+  } catch {
+    problems.push('"offlineSource" 不是有效的 http(s) 网址，已忽略 / "offlineSource" is not a valid http(s) URL and was ignored')
+    return null
+  }
+}
+
 /** Interpret a parsed policy document. Pure. */
 export function readPolicyFields(doc: unknown, path: string): Policy {
   if (!isRecord(doc)) {
@@ -331,6 +359,10 @@ export function readPolicyFields(doc: unknown, path: string): Policy {
     comments: flag('comments'),
     externalImages: flag('externalImages'),
     sponsors: flag('sponsors'),
+    offlineSource: readOfflineSource(doc.offlineSource, problems),
+    offlineSourceToken: typeof doc.offlineSourceToken === 'string' && doc.offlineSourceToken.trim() !== ''
+      ? (expandEnv(doc.offlineSourceToken.trim()).value || null)
+      : null,
     selfUpdate: flag('selfUpdate'),
     submitUrl: readSubmitUrl(doc.submitUrl, problems),
     problems: problems.map(bilingual),

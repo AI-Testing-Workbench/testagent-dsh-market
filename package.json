@@ -1,6 +1,6 @@
 {
-  "name": "dshmarket",
-  "description": "Visual plugin market inside DeepSeek Harness — browse, search, and one-click install community plugins. · DSH 可视化插件市场：逛一逛，点一下，装好。",
+  "name": "testagent-dsh-market",
+  "description": "测小智市场 — 企业内网插件市场：浏览、发布、离线安装插件。 · TestAgent Market — an enterprise offline-capable plugin market for DeepSeek Harness.",
   "version": "1.88.11",
   "icon": "assets/logo.svg",
   "type": "module",

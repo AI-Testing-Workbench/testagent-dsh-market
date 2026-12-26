@@ -343,6 +343,8 @@ export interface UpdateStatus {
   unreleasedCommit?: string
   /** Updating this local package switches it to its matched online release. */
   restoreRequired?: boolean
+  /** Installed from the enterprise offline source cache; updates come from that source. */
+  offline?: boolean
   /** A newer release is still waiting (#945). An older mature release may
       remain available as `eligibleVersion` (#991); this names the held latest.
       `estimated` means the publication time is unknown, not a release-age ETA. */
@@ -781,7 +783,7 @@ export interface ListQuery {
  * standing in it."
  */
 export function isMarketItself(plugin: Pick<RegistryPlugin, 'name' | 'npm'>): boolean {
-  return plugin.name === 'dsh-market' || plugin.npm === 'dshmarket'
+  return plugin.name === 'dsh-market' || plugin.name === 'testagent-dsh-market' || plugin.npm === 'dshmarket' || plugin.npm === 'testagent-dsh-market'
 }
 
 /**

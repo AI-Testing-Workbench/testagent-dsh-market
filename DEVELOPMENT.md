@@ -40,12 +40,10 @@ Keep the 14,000+ community plugins from `awesome-dsh-plugin.com`, hide specific 
 ```
 
 - `deny` supports `*` globs against entry `name`, `npm` package name (e.g. `@scope/*`), or GitHub `owner/repo` (any pattern containing `/` that does not start with `@`).
-- `deny` always wins over `allow`, hides matching entries from Discover/search/AI recommendations, and blocks `/install`, `/update`, `/migrate-source`, and `/find-compatible` with `403`.
 - `sponsors: false` hides both the top-right sponsor bar/popover and sponsor-pinned cards in **Recently added** (ordinary users keep defaults unchanged).
 
 ### Recipe B: Public Awesome catalog + internal enterprise catalog side by side
 
-Overlay your company's internal plugin catalog on top of the public Awesome catalog. When users open the market, internal plugins appear first with a source tag, override public entries with the same npm name or repo URL, and participate in AI search and `/find-plugin`:
 
 ```json
 {
@@ -128,7 +126,6 @@ plugins:
   dshmarket:
     profile: web                     # Override target profile name (auto-detected by default)
     policy: /opt/my-dsh/policy.json  # Absolute path to a bundled policy.json (optional)
-    findPluginCommand: true          # Set false to omit /find-plugin from the slash menu
     allowRestart: true               # Allow the Restart button in dsh web
     maxSnapshots: 10                 # Profile snapshot retention count
     region: china                    # Optional initial region: global | china

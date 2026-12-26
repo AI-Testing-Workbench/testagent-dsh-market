@@ -23,7 +23,7 @@ import { heldUpdateForRelease } from './updates.ts'
 
 const DSH_PACKAGE = '@deepseek-ai/dsh'
 const MAX_HOST_VERSIONS = 40
-const SELF_NAMES = new Set(['dshmarket', 'dsh-market'])
+const SELF_NAMES = new Set(['testagent-dsh-market', 'dshmarket', 'dsh-market'])
 
 export type InstalledHostPreviewPlugin = HostCompatibility & {
   installedVersion: string | null

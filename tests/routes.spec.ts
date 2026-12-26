@@ -2269,16 +2269,6 @@ describe('post-read admission & body timeout across special routes (#1345)', () 
     expect(dismissStartupRepair).not.toHaveBeenCalled()
   })
 
-  it('aborts POST /dsh-market/ai-recommend with 408 on timeout instead of falling through to model execution', async () => {
-    vi.useFakeTimers()
-    const { response, captured } = makeResponse()
-    const run = routes.get('/dsh-market/ai-recommend')!(neverEndingRequest('/dsh-market/ai-recommend'), response)
-    await vi.advanceTimersByTimeAsync(15_001)
-    await run
-    expect(captured().status).toBe(408)
-    expect(captured().json()).toEqual({ ok: false, error: 'request body timed out' })
-  })
-
   it('returns 408 (not 413 too-big) when POST /dsh-market/offline/import stalls', async () => {
     vi.useFakeTimers()
     const { response, captured } = makeResponse()

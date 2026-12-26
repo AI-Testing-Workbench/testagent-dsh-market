@@ -1,5 +1,6 @@
 {
   "meta": {
-    "description": "DeepSeek Harness のコミュニティプラグインを閲覧・検索し、インストールできます。"
+    "title": "TestAgentマーケット",
+    "description": "DeepSeek Harness のプラグインを閲覧・公開・インストールできます。"
   }
 }

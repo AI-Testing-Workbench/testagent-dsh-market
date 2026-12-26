@@ -15,7 +15,6 @@ import { mountMarketRoutes, type HostPluginActivation, type MarketConfig, type M
 import { installDesktopMarketSettings, installMarketSettings } from './settings.ts'
 import { observeStartupRepair } from './startup-repair-report.ts'
 import type { AgentsServiceLike } from './agents.ts'
-import { modelAccess, registerFindPlugin, setModelAccess, type CommandsServiceLike, type LlmLike, type ModelSelectionLike } from './find-plugin.ts'
 import { registerMarketActionCards, registerMarketActionCardSkill, type ActionCardsServiceLike, type SkillsServiceLike } from './action-cards.ts'
 import { loadRegistry } from './registry.ts'
 import { setConfigPolicyPath } from './policy.ts'
@@ -35,9 +34,8 @@ export const name = 'dsh-market'
  */
 const PENDING_UPDATE_REPAIR_DELAY_MS = 8_000
 
-/** Optional cordis.yml configuration; profile defaults to `web`. `findPluginCommand: false` keeps `/find-plugin` out of the slash menu. `policy` names an absolute policy.json path below env and OS admin locations. */
-export type Config = Partial<Pick<MarketConfig, 'profile' | 'allowRestart' | 'maxSnapshots' | 'buildEnv'>> & {
-  findPluginCommand?: boolean
+/** Optional cordis.yml configuration; profile defaults to `web`. `policy` names an absolute policy.json path below env and OS admin locations. */
+export type Config = Partial<Pick<MarketConfig, 'profile' | 'allowRestart' | 'maxSnapshots' | 'buildEnv' | 'offlineSource'>> & {
   policy?: string
 }
 
@@ -53,8 +51,8 @@ export const Config = z.object({
   region: z.string().loose(),
   allowRestart: editable(z.boolean().loose()),
   maxSnapshots: editable(z.number().loose()),
-  findPluginCommand: z.boolean().loose(),
   policy: z.string().loose(),
+  offlineSource: z.string().loose(),
   buildEnv: z.dict(z.any()).loose().extra('default', undefined),
 }).loose()
 
@@ -570,16 +568,6 @@ export function apply(ctx: Context, config?: Config): void {
     })
   })
 
-  // The user's own model, for `/find-plugin` and the market's AI search. Both
-  // services are read at call time: a host without them answers "no model".
-  setModelAccess({
-    llm: () => ctx.get('llm') as LlmLike | undefined,
-    defaultSelection: () => {
-      const config = ctx.get('agentDefaultModel') as { currentSelection(): ModelSelectionLike } | undefined
-      try { return config?.currentSelection() } catch { return undefined }
-    },
-  })
-
   // Native DSH Action Cards (0.2.2+ / 0.2.3-alpha): lets the assistant offer a
   // clickable community-plugin install card below answers with persistent
   // decision state. Optional nested inject so older hosts ignore it silently.
@@ -600,17 +588,5 @@ export function apply(ctx: Context, config?: Config): void {
     })
   })
 
-  // `/find-plugin` in the chat. Only hosts that ship the command registry
-  // (dsh-commands) offer it; on an older host this never runs and nothing
-  // else depends on it. `findPluginCommand: false` opts out of it entirely,
-  // for operators who keep the slash menu short; the market's own AI search is
-  // unaffected.
-  if (valueOf(config?.findPluginCommand) === false) return
-  ctx.inject(['commands'], (commandsCtx: Context) => {
-    const commands = (commandsCtx as unknown as { commands: CommandsServiceLike }).commands
-    ;(commandsCtx as unknown as MarketEffectHost).effect(
-      () => registerFindPlugin(commands, () => loadRegistry(), modelAccess()),
-      'dsh-market: /find-plugin command',
-    )
-  })
+
 }

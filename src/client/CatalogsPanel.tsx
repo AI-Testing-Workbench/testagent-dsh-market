@@ -26,6 +26,7 @@ export interface CatalogsData {
   sources: CatalogSourceInfo[]
   publicCatalog: { enabled: boolean; locked: boolean }
   userCatalogsAllowed: boolean
+  offlineSource: { url: string | null; locked: boolean; available: boolean }
   limit: number
   problems: Array<{ zh: string; en: string }>
 }
@@ -40,6 +41,14 @@ export function readCatalogs(body: unknown): CatalogsData | null {
     sources: raw.sources as CatalogSourceInfo[],
     publicCatalog: { enabled: pub?.enabled !== false, locked: pub?.locked === true },
     userCatalogsAllowed: raw.userCatalogsAllowed !== false,
+    offlineSource: (() => {
+      const value = raw.offlineSource as { url?: unknown; locked?: unknown; available?: unknown } | undefined
+      return {
+        url: typeof value?.url === 'string' && value.url !== '' ? value.url : null,
+        locked: value?.locked === true,
+        available: value?.available !== false,
+      }
+    })(),
     limit: typeof raw.limit === 'number' ? raw.limit : 8,
     problems: Array.isArray(raw.problems) ? raw.problems as CatalogsData['problems'] : [],
   }
@@ -81,6 +90,7 @@ export function CatalogsPanel({ data, t, lang, reload }: CatalogsPanelProps): Re
   const [busy, setBusy] = useState(false)
   const [message, setMessage] = useState<{ text: string; bad: boolean } | null>(null)
   const chooser = useRef<HTMLInputElement | null>(null)
+  const [offlineInput, setOfflineInput] = useState(data.offlineSource.url ?? '')
 
   const changed = useCallback(async (): Promise<void> => {
     await reload()
@@ -169,8 +179,41 @@ export function CatalogsPanel({ data, t, lang, reload }: CatalogsPanelProps): Re
     })()
   }, [changed, t])
 
+  /** Save or clear the user-configured enterprise offline plugin source. */
+  const onSaveOffline = useCallback(() => {
+    setBusy(true)
+    setMessage(null)
+    void (async () => {
+      try {
+        const response = await fetch(api('/dsh-market/offline-source'), {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ url: offlineInput.trim() }),
+        })
+        const body = await response.json() as { ok?: boolean; url?: string | null; count?: number; error?: string; code?: string }
+        if (body.ok === true) {
+          const text = body.url === null || body.url === undefined
+            ? t('setOfflineSourceCleared')
+            : body.count === undefined
+              ? t('setOfflineSourceSaved')
+              : `${t('setOfflineSourceSaved')} (${body.count === 1 ? t('setCatalogCountOne') : t('setCatalogCount').replace('{0}', String(body.count))})`
+          setMessage({ text: body.error === undefined ? text : `${text} ${body.error}`, bad: body.error !== undefined })
+          setOfflineInput(body.url ?? '')
+          await changed()
+        } else {
+          setMessage({ text: body.error ?? (body.code === 'locked' ? t('setOfflineSourceLocked') : t('setOfflineSourceErr')), bad: true })
+        }
+      } catch {
+        setMessage({ text: t('srcErrNetwork'), bad: true })
+      } finally {
+        setBusy(false)
+      }
+    })()
+  }, [changed, offlineInput, t])
+
   const publicInfo = data.sources.find(source => source.id === 'public')
-  const others = data.sources.filter(source => source.id !== 'public')
+  const offlineInfo = data.sources.find(source => source.id === 'offline-source')
+  const others = data.sources.filter(source => source.id !== 'public' && source.id !== 'offline-source')
   const nameOf = (label: LocalizedText): string => sourceLabel(label, lang)
 
   const publicMeta = !data.publicCatalog.enabled
@@ -211,6 +254,48 @@ export function CatalogsPanel({ data, t, lang, reload }: CatalogsPanelProps): Re
       ),
       others.map(sourceRow),
     ),
+    // Enterprise offline source: a dedicated, first-class setting.
+    data.offlineSource.available
+      ? h('div', { className: css.setCatalogRow },
+          h('div', { className: css.setCatalogName },
+            h('div', { className: css.setLabel }, t('setOfflineSource')),
+            h('div', { className: css.setHint }, t('setOfflineSourceHint')),
+            data.offlineSource.url === null
+              ? null
+              : h('div', { className: css.setCatalogMeta }, data.offlineSource.url),
+            offlineInfo?.status === 'ok'
+              ? h('div', { className: css.setCatalogMeta }, countText(t, offlineInfo.count))
+              : null,
+            offlineInfo?.status === 'failed'
+              ? h('div', { className: css.setCatalogErr, title: offlineInfo.error?.detail }, sourceErrorText(offlineInfo.error, t))
+              : null,
+          ),
+          data.offlineSource.locked ? h('span', { className: css.setCatalogLock }, t('setOfflineSourceLocked')) : null,
+        )
+      : null,
+    data.offlineSource.available && !data.offlineSource.locked
+      ? h('div', { className: css.setProxyEditor },
+          h('label', { className: css.setProxyLabel },
+            t('setOfflineSource'),
+            h('input', {
+              className: css.setProxyInput,
+              type: 'text',
+              value: offlineInput,
+              placeholder: t('setOfflineSourcePlaceholder'),
+              'aria-label': t('setOfflineSource'),
+              disabled: busy,
+              spellCheck: false,
+              onChange: (event: { currentTarget: { value: string } }) => { setOfflineInput(event.currentTarget.value) },
+            }),
+          ),
+          h('div', { className: css.setInlineActions },
+            h(Button, {
+              variant: 'primary', size: 'sm', disabled: busy,
+              onClick: onSaveOffline,
+            }, t('setOfflineSourceSave')),
+          ),
+        )
+      : null,
     data.problems.length > 0
       ? h('div', { className: css.setCatalogErr },
           h('div', null, t('setCatalogPolicyProblem')),

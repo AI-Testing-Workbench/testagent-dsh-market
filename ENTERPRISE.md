@@ -26,7 +26,6 @@ Once added:
 - Its plugins appear on Discover next to the public ones, tagged with their source (for example "Acme internal"). With more than one source, a source filter appears.
 - If the same plugin is in two catalogs, the private one wins and only one card is shown. Private plugins sort first.
 - A catalog that cannot be read (offline, 401, bad format) affects only itself. A notice says which catalog, why, and how to retry; the others keep working.
-- AI search, AI recommendations and `/find-plugin` include private plugins.
 
 ### Making a catalog file
 

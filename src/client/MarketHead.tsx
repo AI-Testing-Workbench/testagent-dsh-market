@@ -2,7 +2,7 @@
  * The Market header: title row, tabs, toolbar and the banners under them.
  */
 
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { Button, Menu, StateDot, Tooltip } from '@deepseek-ai/dsh-client-ui-primitives'
 import css from './Market.module.css'
 import { ActivationActions } from './ActivationActions.tsx'
@@ -29,7 +29,8 @@ import {
 } from './update-notifications.ts'
 import { MarketLogo } from './MarketLogo.tsx'
 import { writeSidebarTipDismissed } from './market-helpers.ts'
-import { HOVER_TIP_DELAY_MS, SponsorMark } from './MarketCardParts.tsx'
+import { HOVER_TIP_DELAY_MS } from './MarketCardParts.tsx'
+import { discoveryScan } from './MarketImages.tsx'
 import { useOrgPolicy } from './org-policy.ts'
 import { activationMeta, HostDependencyDiagnostics } from './MarketStatusParts.tsx'
 import type { MarketStateCtx } from './market-state.tsx'
@@ -110,7 +111,7 @@ export function MarketHead({ c }: { c: MarketHeadCtx }) {
     }, () => { setReloadError(''); setReloadingSelf('failed') })
   }
   const marketWaiting = [...restartNames, ...updatedNames, ...Object.keys(activations).filter(name => activations[name]?.state === 'restart')]
-    .some(name => name === 'dshmarket' || name === 'dsh-market')
+    .some(name => name === 'testagent-dsh-market' || name === 'dshmarket' || name === 'dsh-market')
   const canReload = hostCaps.selfReload && (staleServer || marketWaiting) && reloadingSelf !== 'failed'
   const canRestart = restartEnabled && restartReachable && debuggerLatch === null && recovery === null && !marketGone
   const activationBusy = hostBusy || busyUrl !== null || updatingName !== null || removingName !== null
@@ -137,6 +138,34 @@ export function MarketHead({ c }: { c: MarketHeadCtx }) {
     try { return localStorage.getItem(MARKET_OFFER_CLOSED_KEY) } catch { return null }
   })
   const showMarketOffer = policy.selfUpdate && marketOffer !== null && (marketOffer.version === null || marketOffer.version !== offerClosed)
+  const publishChooser = useRef<HTMLInputElement | null>(null)
+  const [publishing, setPublishing] = useState(false)
+  const [publishMessage, setPublishMessage] = useState<{ text: string; bad: boolean } | null>(null)
+  const onPublish = (file: File): void => {
+    setPublishing(true)
+    setPublishMessage({ text: t('setPublishing'), bad: false })
+    void (async () => {
+      try {
+        const response = await fetch(api('/dsh-market/offline-source/publish?category=tools'), {
+          method: 'POST',
+          headers: { 'content-type': 'application/octet-stream' },
+          body: file,
+        })
+        const body = await response.json() as { ok?: boolean; plugin?: { name?: string; version?: string }; error?: string }
+        if (body.ok === true) {
+          setPublishMessage({ text: t('setPublishOk').replace('{0}', body.plugin?.name ?? '?').replace('{1}', body.plugin?.version ?? '?'), bad: false })
+          void discoveryScan.resume().catch(() => { /* the page reports its own failure */ })
+        } else {
+          setPublishMessage({ text: t('setPublishErr').replace('{0}', body.error ?? t('srcErrNetwork')), bad: true })
+        }
+      } catch {
+        setPublishMessage({ text: t('setPublishErr').replace('{0}', t('srcErrNetwork')), bad: true })
+      } finally {
+        setPublishing(false)
+        if (publishChooser.current !== null) publishChooser.current.value = ''
+      }
+    })()
+  }
   return (
     <div ref={headRef} className={css.head}>
         {/* The logo title row, on every surface: the sidebar and the Plugins
@@ -149,27 +178,24 @@ export function MarketHead({ c }: { c: MarketHeadCtx }) {
           <p className={css.sub}>{t('subtitle')}</p>
           </div>
           <div className={css.titleActions}>
-          {/* A quiet pointer back to the project — most visitors reach the
-              market through a client that embeds it, with no other way to
-              find the repo it came from. */}
-          <a className={css.repoLink} href="https://github.com/dsh-market/dsh-market" target="_blank" rel="noreferrer" title="dsh-market · GitHub">dsh-market</a>
-          {version !== null && (
-            <span className={css.marketVersionGroup}>
-              <span className={css.version} title={t('versionHint')}>v{version}</span>
-              {/* Only when there is something to do: a version that cannot be
-                  installed yet is not shown at all (nothing to act on). */}
-              {policy.selfUpdate && marketOffer !== null && (
-                <button
-                  type="button"
-                  className={css.marketVersionUpdate}
-                  disabled={updatingName !== null || busyUrl !== null}
-                  onClick={takeMarketOffer}
-                >{updatingName === marketOffer.name
-                  ? t('updating')
-                  : t('marketVersionUpdateNow').replace('{0}', marketOffer.version === null ? '' : ` v${marketOffer.version.replace(/^v/, '')}`)}</button>
-              )}
-            </span>
-          )}
+          <Button
+            variant="outline"
+            size="sm"
+            disabled={publishing}
+            title={t('setPublishHint')}
+            onClick={() => { publishChooser.current?.click() }}
+          >{publishing ? t('setPublishing') : t('setPublish')}</Button>
+          <input
+            ref={publishChooser}
+            type="file"
+            accept=".tgz,.tar.gz,application/gzip"
+            hidden
+            aria-label={t('setPublish')}
+            onChange={(event: { currentTarget: { files: FileList | null } }) => {
+              const picked = event.currentTarget.files?.[0]
+              if (picked !== undefined) onPublish(picked)
+            }}
+          />
           {policy.submitUrl !== false && (
             <a
               className={css.submitLink}
@@ -180,6 +206,11 @@ export function MarketHead({ c }: { c: MarketHeadCtx }) {
           )}
           </div>
         </div>
+        )}
+        {publishMessage !== null && (
+          <div className={css.updateCheckNotice} role="status" data-dshm-publish-status>
+            {publishMessage.text}
+          </div>
         )}
         {showSidebarAdded && (
           <div className={css.sidebarTip}>
@@ -327,12 +358,7 @@ export function MarketHead({ c }: { c: MarketHeadCtx }) {
               })
             }}
           />
-          {/* Sponsors live in the spacer. It never shrinks below the mark, so
-              when the row has no room the spacer (and the buttons after it)
-              moves to the next line instead of hiding a sponsor. */}
-          <span className={`${css.grow} ${css.sponsorSlot}`}>
-            <SponsorMark lang={lang} t={t} />
-          </span>
+          <span className={css.grow} />
         </div>
         {!marketGone && updateCheckFailed && (
           <div className={css.updateCheckNotice}>

@@ -42,7 +42,6 @@ import {
 import { CardShot, OwnerAvatar, ThemeCover } from './MarketImages.tsx'
 import { PinnedNote, SourceTag } from './SourceParts.tsx'
 import { orgPolicy } from './org-policy.ts'
-import { sponsorOfPlugin, trackSponsoredCarouselClick } from './sponsored-plugins.ts'
 import { GithubRepoMark } from './MarketLogo.tsx'
 import { CardDesc } from './MarketLayout.tsx'
 import type { MarketStateCtx } from './market-state.tsx'
@@ -594,26 +593,21 @@ export function useMarketRender(c: MarketRenderIn) {
     const desc = (p.description && (p.description[lang] || p.description.en)) || ''
     const record = recordForUrl(records, p.url)
     const blocked = record !== null && (record.state === 'input' || record.state === 'failed')
-    const sponsor = sponsorOfPlugin(p)
-    const trackCarousel = sponsor === undefined ? undefined : () => { trackSponsoredCarouselClick(p) }
     const openDetail = () => {
-      trackCarousel?.()
       setConfirming(p)
     }
     return (
       <div key={p.url} className={blocked ? `${css.recentTile} ${css.cardBlocked}` : css.recentTile}>
         <div className={css.recentTitle}>
-          {sponsor?.pluginLogo !== undefined
-            ? <img className={`${css.av} ${css.recentAv} ${css.recentSponsorLogo}`} src={sponsor.pluginLogo} alt="" />
-            : <OwnerAvatar name={p.name} owner={p.owner || ''} icon={p.icon ?? undefined} trusted={p.source !== undefined} className={css.recentAv} />}
+          <OwnerAvatar name={p.name} owner={p.owner || ''} icon={p.icon ?? undefined} trusted={p.source !== undefined} className={css.recentAv} />
           <div className={`${css.recentName} ${css.nmRow}`}>
             {/* Same as a card: the name opens the detail, the mark opens the source. */}
             <button type="button" className={`${css.nm} ${css.nmButton}`} title={p.name} onClick={openDetail}>
               {pluginName(p.name, p.npm)}
             </button>
-            {repositoryLink(p, trackCarousel)}
+            {repositoryLink(p)}
           </div>
-          {installAction(p, trackCarousel)}
+          {installAction(p)}
         </div>
         <div className={css.recentBottom}>
           {desc !== '' && <CardDesc text={desc} t={t} lines={3} className={css.recentDescBox} onOpen={openDetail} />}
@@ -1033,7 +1027,7 @@ export function useMarketRender(c: MarketRenderIn) {
   /** Installed plugins the market itself cannot group (#60). */
   const groupableNames = useMemo(
     () => Object.keys(installed)
-      .filter(name => name !== 'dsh-market' && name !== 'dshmarket' && !dependencyOnlyNames.has(name)),
+      .filter(name => name !== 'dsh-market' && name !== 'dshmarket' && name !== 'testagent-dsh-market' && !dependencyOnlyNames.has(name)),
     [installed, dependencyOnlyNames],
   )
   /** Names already inside some group; everything else shows under "ungrouped". */
@@ -1155,7 +1149,7 @@ export function useMarketRender(c: MarketRenderIn) {
   // Installed row; it is now a one-line notice on Installed that says what
   // updating does (MarketHead), so the version is named before it is taken.
   const marketOffer = (() => {
-    const self = installed['dshmarket'] !== undefined ? 'dshmarket' : 'dsh-market'
+    const self = installed['testagent-dsh-market'] !== undefined ? 'testagent-dsh-market' : installed['dshmarket'] !== undefined ? 'dshmarket' : 'dsh-market'
     const status = updates[self]
     if (!status || !status.updateAvailable || updatedNames.includes(self) || quietUpdateSet.has(self)) return null
     return {

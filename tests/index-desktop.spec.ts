@@ -403,7 +403,6 @@ describe('host adaptation', () => {
     })
     apply(ctx as never, { profile: 'must-not-win', allowRestart: true })
 
-    // `commands` is the separate, optional /find-plugin registration; the
     // gate declares the login registry (#1299) so `connection.admit` can read
     // it. Listing the declarations in order is what catches a wiring change
     // that quietly stops asking for one of them.
@@ -413,7 +412,6 @@ describe('host adaptation', () => {
       ['settings'],
       ['connection', 'connection.authentication'],
       ['actionCards'],
-      ['commands'],
     ])
     expect(state.factoryArgs).toEqual([[desktopPnpm, '/private/dsh/desktop']])
     expect(state.mounts).toHaveLength(1)
@@ -437,20 +435,6 @@ describe('host adaptation', () => {
     await routes!.dispose()
     expect(state.routeDisposals).toBe(1)
     expect(state.runtimeDisposals).toBe(1)
-  })
-
-  it('skips the /find-plugin registration when findPluginCommand is false', () => {
-    const ctx = new FakeContext({
-      webServer: {},
-      loader: {},
-      desktopProfiles: { current: { name: 'desktop', dir: '/private/dsh/desktop' } },
-    })
-    apply(ctx as never, { findPluginCommand: false })
-
-    // Everything else is wired exactly as before; only the optional command
-    // registry is never asked for, so the command cannot appear.
-    expect(ctx.injectCalls).toEqual([['webServer', 'loader'], ['desktopPnpm'], ['actionCards']])
-    expect(ctx.injectCalls.flat()).not.toContain('commands')
   })
 
   it('forwards a host activation capability so routes never create a second loader entry (#551)', () => {
@@ -482,7 +466,7 @@ describe('host adaptation', () => {
     })
     apply(ctx as never)
 
-    expect(ctx.injectCalls).toEqual([['webServer', 'loader'], ['desktopPnpm'], ['actionCards'], ['commands']])
+    expect(ctx.injectCalls).toEqual([['webServer', 'loader'], ['desktopPnpm'], ['actionCards']])
     expect(state.mounts).toEqual([])
     expect(state.factoryArgs).toEqual([])
   })

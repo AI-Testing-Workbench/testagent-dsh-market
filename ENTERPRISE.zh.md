@@ -10,6 +10,7 @@ dsh-market 可以在公共目录之外加上你们自己的插件：私有目录
 - [私有 npm](#私有-npm)
 - [内网 Git](#内网-git)
 - [离线包](#离线包)
+- [离线插件源（企业内网）](#离线插件源企业内网)
 - [策略文件 policy.json](#策略文件-policyjson)
 - [安全边界](#安全边界)
 
@@ -26,7 +27,6 @@ dsh-market 可以在公共目录之外加上你们自己的插件：私有目录
 - 目录里的插件和公共插件一起出现在「发现」页，卡片上标出来源（比如「Acme 内部」）；有两个以上来源时会多一排来源筛选。
 - 同一个插件在两个目录里都有时，以私有目录为准，只显示一张卡片。私有插件排在前面。
 - 某个目录读不到（断网、401、格式错误）只影响它自己，页面顶部会说明是哪个目录、为什么、怎么重试；其余目录照常可用。
-- AI 搜索、AI 猜你喜欢、`/find-plugin` 都会把私有插件一起算进去。
 
 ### 生成目录文件
 
@@ -125,6 +125,71 @@ node scripts/offline-pack.mjs --catalog plugins.json --out acme-offline.tgz
 
 管理员也可以把离线包解压到固定位置，在策略文件里用 `catalogs[].file` 指向它。
 
+## 离线插件源（企业内网）
+
+**推荐的企业内网模式**：所有插件包都由一台内网服务器维护，市场完全不需要访问外网，也不需要下载依赖。
+
+### 配置地址
+
+三种方式，优先级从高到低：
+
+1. 策略文件 `policy.json` 的 `"offlineSource": "http://market.internal:8787"`（锁定，员工不能改；可用 `offlineSourceToken` 配发布令牌）。
+2. 组合配置 `cordis.yml` 里市场插件的 `offlineSource` 字段（锁定）。
+3. 市场设置 → 高级 → 插件目录 → **离线插件源** 里填写（按 profile 保存）。也可以直接填完整的 `.../plugins.json` 地址。
+
+配置了离线插件源后，**公共目录自动关闭**，不再访问外网；市场只从这个内网源读取目录。需要保留公共目录时不要配置离线源，改用普通 `catalogs`。
+
+### 目录格式
+
+服务器首页挂 `GET /plugins.json`（或任意路径的索引），结构是现有目录格式的扩展，多了离线包字段：
+
+```json
+{
+  "format": "testagent-dsh-offline-v1",
+  "kind": "testagent-dsh-offline-source",
+  "updated": "2026-12-25T00:00:00Z",
+  "label": { "zh": "测小智离线源", "en": "TestAgent offline source" },
+  "count": 1,
+  "plugins": [
+    {
+      "name": "dsh-demo",
+      "version": "1.2.3",
+      "description": { "zh": "演示插件", "en": "Demo plugin" },
+      "category": "tools",
+      "url": "http://market.internal:8787/plugins/dsh-demo",
+      "tarball": "tarballs/dsh-demo-1.2.3.tgz",
+      "sha256": "<64 位十六进制>",
+      "size": 1982146,
+      "artifact": {
+        "kind": "dsh-offline-plugin",
+        "schemaVersion": 1,
+        "dshVersion": "0.3.0-rc.4",
+        "platform": "darwin",
+        "arch": "arm64"
+      }
+    }
+  ]
+}
+```
+
+- `name` / `version` / `description` / `category` / `url` 与普通目录条目相同。
+- `tarball` 可以是相对索引地址的相对路径，也可以是 http(s) 绝对地址；市场会下载、校验 `sha256` 与 `size` 后，以本地 `file:` 包安装。
+- 该包必须是 **dsh-plugin-offline 导出的产物**（`package/package.json` + `package/dsh-offline.json`，依赖闭包已在 `package/node_modules` 中通过 `bundleDependencies` 内嵌），因此安装时不访问 npm、不下载依赖。
+- 条目不需要 `npm` / `git` 字段；有的话市场会按普通 registry 插件处理。
+- `artifact` 是可选展示信息（从 `dsh-offline.json` 提取）。
+
+**离线更新**：同一 `name` 重新发布新版本后，已从离线源安装该插件的机器在「已安装」里会看到更新按钮；点击后市场从内网源下载新 tarball、校验 `sha256`/`size`，再以本地 `file:` 包覆盖安装，无需卸载、也不访问外网。同名同版本重发布不会视为更新（需要重装）。
+
+### 发布插件
+
+市场页面右上角 → **发布插件**：选择由 dsh-plugin-offline 导出的 `.tgz`，市场会转发到离线插件源服务器，服务器保存 tar 包并更新 `plugins.json`。上传的包不需要先安装到市场 profile。
+
+对应的服务器接口（见 `~/project/testagent-dsh-market-server`）：
+
+- `GET /plugins.json` / `GET /api/plugins/index`：目录索引
+- `GET /tarballs/<文件名>`：下载插件包
+- `POST /api/plugins/publish`：请求体为 `.tgz` 原始字节，可带 `category`、`description_zh`、`description_en` 查询参数；`Authorization: Bearer <token>` 在服务器启用认证时必填
+
 ## 策略文件 policy.json
 
 一份由管理员维护的 JSON，市场只读不写。查找顺序，找到第一个就用它：
@@ -155,6 +220,8 @@ node scripts/offline-pack.mjs --catalog plugins.json --out acme-offline.tgz
   "deny": ["some-unwanted-plugin", "untrusted-org/*"],
   "pins": { "dsh-notify-me": "1.21.6" },
   "sponsors": false,
+  "offlineSource": "http://market.internal:8787",
+  "offlineSourceToken": "${DSH_MARKET_SERVER_TOKEN}",
   "selfUpdate": false,
   "submitUrl": "https://wiki.acme.internal/dsh-plugins/submit",
   "telemetry": false,
@@ -177,6 +244,8 @@ node scripts/offline-pack.mjs --catalog plugins.json --out acme-offline.tgz
 | `deny` | 无 | 从发现页隐藏并禁止安装/更新/迁移的插件，按 npm 包名、条目名或 `owner/repo` 匹配（`*` 通配），优先级始终高于 `allow` |
 | `pins` | 无 | 固定版本：安装时只装这个版本，更新最多提示到这个版本；卡片上会显示「版本由你的组织固定」 |
 | `sponsors` | `true` | `false` 时隐藏顶部赞助栏/悬停卡片，并停止在「最新上架」里置顶赞助插件 |
+| `offlineSource` | 无 | 企业离线插件源地址（服务器根地址或完整的 `plugins.json` 地址）。设置后公共目录自动关闭，只从这个源加载 |
+| `offlineSourceToken` | 无 | 发布插件时带给离线源服务器的 Bearer 令牌；也可用环境变量 `DSH_MARKET_OFFLINE_SOURCE_TOKEN` |
 | `selfUpdate` | `true` | `false` 时关闭插件市场自身的更新提示，并在服务端拒绝自更新请求 |
 | `submitUrl` | 默认链接 | 自定义顶部「提交插件」按钮的 `http(s)` 地址，或设 `false` 隐藏；不配置且 `publicCatalog: false` 时自动隐藏 |
 | `telemetry` | `true` | `false` 时强制关闭匿名使用计数，开关锁定 |

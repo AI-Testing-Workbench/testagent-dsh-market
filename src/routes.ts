@@ -17,14 +17,14 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { FiberState } from '@deepseek-ai/cordis'
 import { load as loadYaml } from 'js-yaml'
 import { packageFileFromRegistry } from './catalog-npm.ts'
-import { aiRecommend, aiSearch, FindPluginError, resultFor, setUserPluginsReader, setUsesMyPlugins, usesMyPlugins } from './find-plugin.ts'
 import { CatalogLoadError, forgetCatalog, loadRegistry, pluginCategories, type Registry, type RegistryPlugin } from './registry.ts'
 import {
-  catalogConfig, entryAllowed, MAX_USER_CATALOGS, parseCatalogInput, probeCatalog, setUserCatalogs, userCatalogId, type SourceInfo,
+  catalogConfig, entryAllowed, MAX_USER_CATALOGS, offlineSourceStatus, parseCatalogInput, probeCatalog, setConfiguredOfflineSource, setUserCatalogs, setUserOfflineSource, userCatalogId, type SourceInfo,
 } from './catalogs.ts'
 import { clientPolicy, getPolicy, pinnedVersion, type Policy } from './policy.ts'
 import { registryFor, setNpmrcProfileDir } from './npmrc.ts'
 import { BundleError, extractBundle, isInsideOfflineRoot, MAX_BUNDLE_BYTES, type ExtractedBundle } from './offline.ts'
+import { MAX_OFFLINE_ARTIFACT_BYTES, findOfflineSourceEntry, isOfflineCacheSpec, materializeOfflineTarball, offlineSourceBaseUrl, publishOfflineArtifact, remoteOfflineTarballOf } from './offline-source.ts'
 import { settingsNamespaceState } from './settings.ts'
 import {
   buildEnvFromUnknown, bundleDeclaredDependencyOwners, bundleLayerTargetOwners, cleanHotDir, clearBrokenPluginState, forgetInstalled, hotMount, hotMountFailure, hotUnmount, isLiveFiber, listHotMounts, listLiveHotMounts, marketStatePath, resetHotState,
@@ -341,6 +341,8 @@ export interface MarketConfig {
   channel?: Channel
   /** Which mirrors every outbound request uses; undefined until decided. */
   region?: Region
+  /** Enterprise offline plugin source base URL (or full plugins.json URL). */
+  offlineSource?: string
   /** Snapshots retained per profile (issue #98); defaults to DEFAULT_MAX_SNAPSHOTS. */
   maxSnapshots?: number
   /**
@@ -415,7 +417,7 @@ export function marketVersion(): string {
 }
 
 /** The market's own package names, as they appear in a profile manifest. */
-const SELF_NAMES = new Set(['dshmarket', 'dsh-market'])
+const SELF_NAMES = new Set(['testagent-dsh-market', 'dshmarket', 'dsh-market'])
 
 /**
  * Rebuild a GitHub target for an update.
@@ -736,11 +738,6 @@ export function mountMarketRoutes(
     throw new Error(message)
   }
   const activeProfileDir = profileDir(config.profile, config.profileDirectory)
-  // AI search and /find-plugin read these only after the user allowed it.
-  setUserPluginsReader(() => ({
-    installed: Object.keys(readInstalled(config.profile, activeProfileDir)),
-    favorites: readMarketState(activeProfileDir).favorites ?? [],
-  }))
   // #987: a remove that died between deleting the package and clearing the
   // rows its bundle patch declares leaves an insert naming a missing module —
   // and DSH's boot is all-or-nothing, so that row can keep the host from
@@ -898,6 +895,8 @@ export function mountMarketRoutes(
   const marketState = readMarketState(activeProfileDir)
   setCustomGithubProxy(marketState.githubProxy ?? null)
   setUserCatalogs(marketState.userCatalogs ?? [])
+  setUserOfflineSource(marketState.offlineSource ?? null)
+  setConfiguredOfflineSource(typeof config.offlineSource === 'string' && config.offlineSource.trim() !== '' ? config.offlineSource : null)
   // The profile's own .npmrc is the first place a private registry is named.
   setNpmrcProfileDir(activeProfileDir)
   const disabled = marketState.disabled
@@ -976,7 +975,9 @@ export function mountMarketRoutes(
   // profile has answered the question the probe exists to ask, and measuring
   // over the top of that answer would quietly override a deliberate choice a
   // few seconds after boot.
-  if (config.region === undefined) {
+  // An enterprise offline source means no outside network: never probe the
+  // public npm registries to pick a download region.
+  if (config.region === undefined && offlineSourceStatus().url === null) {
     void resolveRegion(undefined).then(({ region: probed }) => {
       // A manual choice made while the probe was pending, or a replacement
       // mount created after this one was disposed, owns the region now.
@@ -1052,6 +1053,8 @@ export function mountMarketRoutes(
     marketState.githubProxy = fresh.githubProxy
     marketState.userCatalogs = fresh.userCatalogs
     setUserCatalogs(fresh.userCatalogs ?? [])
+    marketState.offlineSource = fresh.offlineSource
+    setUserOfflineSource(fresh.offlineSource ?? null)
     // A restore or an external writer can change these two too; a stale copy
     // here would put the old answer back on the next whole-state save (#435).
     marketState.settingsSection = fresh.settingsSection
@@ -3614,6 +3617,7 @@ export function mountMarketRoutes(
     catalogNpmByRepo: Map<string, string>
     releaseSources: Map<string, CatalogReleaseSource>
     sourceMigrationFor: Map<string, GitToNpmMigration | NpmRenameMigration>
+    offlineVersions: Map<string, string>
     lookupFailed: boolean
   }> {
     // Only the market itself follows the channel setting (see
@@ -3635,12 +3639,19 @@ export function mountMarketRoutes(
     const catalogNpmByRepo = new Map<string, string>()
     const releaseSources = new Map<string, CatalogReleaseSource>()
     const sourceMigrationFor = new Map<string, GitToNpmMigration | NpmRenameMigration>()
+    const offlineVersions = new Map<string, string>()
     let lookupFailed = false
     try {
       const registry = await loadRegistry()
       notificationCatalog = registry.plugins
       invalidateNotificationLocalState()
       for (const [name, spec] of Object.entries(installed)) {
+        if (isOfflineCacheSpec(spec)) {
+          const offlineEntry = findOfflineSourceEntry(registry.plugins, name)
+          if (offlineEntry !== undefined && typeof offlineEntry.version === 'string' && offlineEntry.version !== '') {
+            offlineVersions.set(name, offlineEntry.version)
+          }
+        }
         const source = onlineSourceOf(registry.plugins, name, spec)
         if (source !== null) onlineSourceFor.set(name, source)
         const releases = registry.plugins.map(plugin => catalogReleaseSourceOf(spec, plugin)).filter((value): value is CatalogReleaseSource => value !== null)
@@ -3667,7 +3678,7 @@ export function mountMarketRoutes(
       lookupFailed = true
       logEvent('warn', 'updates', `package source lookup failed — ${error instanceof Error ? error.message : String(error)}`)
     }
-    return { channelFor, onlineSourceFor, catalogNpmByRepo, releaseSources, sourceMigrationFor, lookupFailed }
+    return { channelFor, onlineSourceFor, catalogNpmByRepo, releaseSources, sourceMigrationFor, offlineVersions, lookupFailed }
   }
 
   /** The host disables a bundle by removing it from the boot composition. */
@@ -3873,11 +3884,11 @@ export function mountMarketRoutes(
     check: async force => {
       const installed = readInstalled(config.profile, activeProfileDir)
       if (Object.keys(installed).length === 0) return { updates: {} }
-      const { channelFor, onlineSourceFor, catalogNpmByRepo, releaseSources, sourceMigrationFor, lookupFailed } = await updateCheckInputs()
+      const { channelFor, onlineSourceFor, catalogNpmByRepo, releaseSources, sourceMigrationFor, offlineVersions, lookupFailed } = await updateCheckInputs()
       const runtime = dshHostInfo()
       const selfBundled = selfBundledByHost()
       const checked = await checkUpdates(config.profile, force, activeProfileDir, channelFor, onlineSourceFor, catalogNpmByRepo, {
-        holdYoungReleases: config.desktopHost === true, releaseSources,
+        holdYoungReleases: config.desktopHost === true, releaseSources, offlineVersions,
         ...(selfBundled ? { hostBundledSelf: { runningVersion: marketVersion() } } : {}),
         ...(runtime?.version == null ? {} : { hostCompatibility: {
           version: runtime.version,
@@ -4103,7 +4114,7 @@ export function mountMarketRoutes(
    * development checkout has no newer files on disk to switch to.
    */
   const selfPackageName = (): string | null =>
-    ['dshmarket', 'dsh-market'].find(candidate => readInstalled(config.profile, activeProfileDir)[candidate] !== undefined) ?? null
+    ['testagent-dsh-market', 'dshmarket', 'dsh-market'].find(candidate => readInstalled(config.profile, activeProfileDir)[candidate] !== undefined) ?? null
   const hostHmr = () => asHmr(host.get?.('hmr'))
   const selfReloadAvailable = (): boolean =>
     hostHmr() !== undefined && host.get?.('profileContext') !== undefined && selfPackageName() !== null
@@ -4907,132 +4918,6 @@ export function mountMarketRoutes(
           sendJson(response, 400, { error: error instanceof Error ? error.message : String(error), code: gistErrorCode(error) })
         } finally {
           clearTimeout(timer)
-        }
-      },
-    }),
-
-    registerRoute({
-      kind: 'exact',
-      // The card behind one `/find-plugin` row: the chat keeps only the
-      // command's text, the structured picks live here under its command id.
-      path: '/dsh-market/find-plugin/result',
-      handler: async (request, response) => {
-        if (request.method !== 'GET') {
-          response.writeHead(405, { allow: 'GET' })
-          response.end()
-          return
-        }
-        const params = new URL(request.url ?? '', 'http://x').searchParams
-        const id = params.get('id') ?? ''
-        const session = params.get('session') ?? ''
-        const result = id !== '' ? resultFor(id) : session !== '' ? resultFor(`session:${session}`) : undefined
-        if (result === undefined) sendJson(response, 404, { error: 'unknown result' })
-        else sendJson(response, 200, { result })
-      },
-    }),
-    registerRoute({
-      kind: 'exact',
-      // The market page's AI search: the user's default model picks from the catalog.
-      path: '/dsh-market/ai-search',
-      handler: async (request, response) => {
-        if (request.method !== 'POST') {
-          response.writeHead(405, { allow: 'POST' })
-          response.end()
-          return
-        }
-        if (!sameOrigin(request)) {
-          sendJson(response, 403, { error: 'untrusted origin' })
-          return
-        }
-        const read = await readAdmittedJsonBody<{ query?: unknown } | null>(request, response, { invalidAsNull: true })
-        if (!read.ok) return
-        const body = read.value
-        const query = typeof body?.query === 'string' ? body.query.slice(0, 500) : ''
-        if (query.trim() === '') {
-          sendJson(response, 400, { code: 'empty', error: '请先描述你想要什么样的插件。 / Describe the plugin you want first.' })
-          return
-        }
-        try {
-          sendJson(response, 200, { result: await aiSearch(query, () => loadRegistry()) })
-        } catch (error) {
-          if (error instanceof FindPluginError) {
-            sendJson(response, error.code === 'no-model' ? 409 : 502, { code: error.code, error: error.message })
-            return
-          }
-          sendJson(response, 500, { code: 'model-failed', error: error instanceof Error ? error.message : String(error) })
-        }
-      },
-    }),
-
-    registerRoute({
-      kind: 'exact',
-      // The user's say-so for AI search and /find-plugin to read their
-      // installed and favorited plugins. GET reads it, POST {on} sets it.
-      path: '/dsh-market/ai-use-my-plugins',
-      handler: async (request, response) => {
-        if (request.method === 'GET') {
-          sendJson(response, 200, { on: usesMyPlugins() })
-          return
-        }
-        if (request.method !== 'POST') {
-          response.writeHead(405, { allow: 'GET, POST' })
-          response.end()
-          return
-        }
-        if (!sameOrigin(request)) {
-          sendJson(response, 403, { error: 'untrusted origin' })
-          return
-        }
-        const read = await readAdmittedJsonBody<{ on?: unknown } | null>(request, response, { invalidAsNull: true })
-        if (!read.ok) return
-        const body = read.value
-        if (typeof body?.on !== 'boolean') {
-          sendJson(response, 400, { error: 'on must be true or false' })
-          return
-        }
-        try {
-          setUsesMyPlugins(body.on)
-          sendJson(response, 200, { on: body.on })
-        } catch (error) {
-          sendJson(response, 500, { error: `没能保存这个设置（${error instanceof Error ? error.message : String(error)}）。请重试。 / Could not save this setting. Try again.` })
-        }
-      },
-    }),
-
-    registerRoute({
-      kind: 'exact',
-      // "Recommend for me": the user's installed and favorited plugins, judged
-      // by their default model. Only on a click (it reads both lists and spends
-      // the user's tokens); nothing here runs by itself.
-      path: '/dsh-market/ai-recommend',
-      handler: async (request, response) => {
-        if (request.method !== 'POST') {
-          response.writeHead(405, { allow: 'POST' })
-          response.end()
-          return
-        }
-        if (!sameOrigin(request)) {
-          sendJson(response, 403, { error: 'untrusted origin' })
-          return
-        }
-        const read = await readAdmittedJsonBody<{ exclude?: unknown; lang?: unknown } | null>(request, response, { allowEmpty: true, invalidAsNull: true })
-        if (!read.ok) return
-        const body = read.value
-        const exclude = Array.isArray(body?.exclude) ? body.exclude.filter((name): name is string => typeof name === 'string').slice(0, 200) : []
-        try {
-          const result = await aiRecommend({
-            installed: Object.keys(readInstalled(config.profile, activeProfileDir)),
-            favorites: readMarketState(activeProfileDir).favorites ?? [],
-            exclude,
-            preferZh: body?.lang !== 'en' && body?.lang !== 'ja',
-          }, () => loadRegistry())
-          sendJson(response, 200, { result })
-        } catch (error) {
-          if (error instanceof FindPluginError) {
-            sendJson(response, error.code === 'no-model' || error.code === 'no-seeds' ? 409 : 502, { code: error.code, error: error.message })
-            return
-          }
-          sendJson(response, 500, { code: 'model-failed', error: error instanceof Error ? error.message : String(error) })
         }
       },
     }),
@@ -6063,7 +5948,7 @@ export function mountMarketRoutes(
             const body = read.value
             const name = typeof body.name === 'string' ? body.name : ''
             const enabled = body.enabled === true
-            if (name === 'dsh-market' || name === 'dshmarket') {
+            if (name === 'dsh-market' || name === 'dshmarket' || name === 'testagent-dsh-market') {
               sendJson(response, 400, { error: 'the market cannot be disabled from its own page; use the dsh CLI' })
               return
             }
@@ -6244,13 +6129,162 @@ export function mountMarketRoutes(
           }
           sendJson(response, 200, {
             sources,
-            publicCatalog: { enabled: config.publicEnabled, locked: config.policy.publicCatalog === false },
+            publicCatalog: { enabled: config.publicEnabled, locked: config.policy.publicCatalog === false || !config.publicEnabled },
             userCatalogsAllowed: config.policy.userCatalogs,
+            offlineSource: offlineSourceStatus(),
             limit: MAX_USER_CATALOGS,
             problems: config.policy.problems,
           })
         } catch (error) {
           sendJson(response, 500, { error: error instanceof Error ? error.message : String(error) })
+        }
+      },
+    }),
+
+    /**
+     * Configure the enterprise offline plugin source (server base URL or its
+     * plugins.json URL). Saved in the profile's market state; a policy or
+     * composition value locks it.
+     */
+    registerRoute({
+      kind: 'exact',
+      path: '/dsh-market/offline-source',
+      handler: async (request, response) => {
+        if (request.method !== 'POST') {
+          response.writeHead(405, { allow: 'POST' })
+          response.end()
+          return
+        }
+        if (!sameOrigin(request)) {
+          sendJson(response, 403, { ok: false, code: 'untrusted-origin', error: 'untrusted origin' })
+          return
+        }
+        try {
+          await withMutationQueued(async () => {
+            const read = await readAdmittedJsonBody<{ url?: unknown } | null>(request, response)
+            if (!read.ok) return
+            const body = read.value
+            if (offlineSourceStatus().locked) {
+              sendJson(response, 403, { ok: false, code: 'locked', error: '离线插件源由管理员设置，不能在这里修改 / the offline plugin source is set by your organization and cannot be changed here' })
+              return
+            }
+            const raw = typeof body?.url === 'string' ? body.url.trim() : ''
+            const state = readMarketState(activeProfileDir)
+            if (raw === '') {
+              writeMarketState(activeProfileDir, { ...state, offlineSource: undefined })
+              setUserOfflineSource(null)
+              refreshMarketState()
+              forgetCatalog()
+              invalidateUpdates()
+              sendJson(response, 200, { ok: true, url: null })
+              return
+            }
+            const normalized = offlineSourceBaseUrl(raw)
+            if (normalized === null) {
+              sendJson(response, 400, { ok: false, code: 'invalid', error: '地址无效，需要 http:// 或 https:// 开头的服务器地址 / invalid address: enter an http(s) server address' })
+              return
+            }
+            writeMarketState(activeProfileDir, { ...state, offlineSource: normalized })
+            setUserOfflineSource(normalized)
+            refreshMarketState()
+            forgetCatalog()
+            invalidateUpdates()
+            let count: number | undefined
+            let problem: string | undefined
+            try {
+              const registry = await loadRegistry()
+              const source = registry.sources?.find(item => item.id === 'offline-source')
+              count = source?.count
+              if (source?.status === 'failed') {
+                problem = source.error?.detail ?? source.error?.code ?? 'the offline source could not be read'
+              }
+            } catch (error) {
+              problem = error instanceof Error ? error.message : String(error)
+            }
+            logEvent(problem === undefined ? 'info' : 'warn', 'offline', `offline source set to ${normalized}${problem === undefined ? '' : `: ${problem}`}`)
+            sendJson(response, 200, { ok: true, url: normalized, ...(count === undefined ? {} : { count }), ...(problem === undefined ? {} : { error: problem }) })
+          })
+        } catch (error) {
+          sendJson(response, 500, { ok: false, error: error instanceof Error ? error.message : String(error) })
+        }
+      },
+    }),
+
+    /**
+     * Publish one exported artifact (.tgz from dsh-plugin-offline) to the
+     * configured offline source. The market host forwards the bytes, so the
+     * browser needs neither CORS on the internal server nor its token.
+     */
+    registerRoute({
+      kind: 'exact',
+      path: '/dsh-market/offline-source/publish',
+      handler: async (request, response) => {
+        if (request.method !== 'POST') {
+          response.writeHead(405, { allow: 'POST' })
+          response.end()
+          return
+        }
+        if (!sameOrigin(request)) {
+          sendJson(response, 403, { ok: false, code: 'untrusted-origin', error: 'untrusted origin' })
+          return
+        }
+        try {
+          const status = offlineSourceStatus()
+          const base = status.url === null ? null : offlineSourceBaseUrl(status.url)
+          if (base === null) {
+            sendJson(response, 400, { ok: false, code: 'no-source', error: '请先配置离线插件源地址 / configure the offline plugin source address first' })
+            return
+          }
+          let artifact: Buffer
+          try {
+            const read = await readAdmittedRawBody(request, response, MAX_OFFLINE_ARTIFACT_BYTES, {
+              stallTimeoutMs: DEFAULT_BODY_STALL_TIMEOUT_MS,
+              totalTimeoutMs: LARGE_BODY_TOTAL_TIMEOUT_MS,
+            })
+            if (!read.ok) return
+            artifact = read.value
+          } catch (error) {
+            if (error instanceof RequestBodyTooLargeError) {
+              sendJson(response, 413, { ok: false, code: 'too-big', error: '插件包太大（上限 1 GiB）/ the plugin artifact is too large (limit 1 GiB)' }, { connection: 'close' })
+              return
+            }
+            sendJson(response, 400, { ok: false, code: 'unreadable', error: error instanceof Error ? error.message : 'failed to read the artifact' })
+            return
+          }
+          if (artifact.length === 0) {
+            sendJson(response, 400, { ok: false, code: 'empty', error: '没有收到文件内容 / the uploaded file is empty' })
+            return
+          }
+          const search = new URL(request.url ?? '', 'http://x').searchParams
+          const policy = getPolicy()
+          const token = policy.offlineSourceToken
+            ?? (typeof process.env.DSH_MARKET_OFFLINE_SOURCE_TOKEN === 'string' && process.env.DSH_MARKET_OFFLINE_SOURCE_TOKEN.trim() !== ''
+              ? process.env.DSH_MARKET_OFFLINE_SOURCE_TOKEN.trim()
+              : null)
+          let result
+          try {
+            result = await publishOfflineArtifact(base, artifact, {
+              token,
+              category: search.get('category') ?? undefined,
+              descriptionZh: search.get('description_zh') ?? undefined,
+              descriptionEn: search.get('description_en') ?? undefined,
+            })
+          } catch (error) {
+            const message = error instanceof Error ? error.message : String(error)
+            logEvent('warn', 'offline', `publish failed: ${message}`)
+            sendJson(response, 502, { ok: false, code: 'network', error: message })
+            return
+          }
+          if (result.ok === true) {
+            forgetCatalog()
+            invalidateUpdates()
+            logEvent('info', 'offline', `published ${String(result.plugin?.name ?? '?')}@${String(result.plugin?.version ?? '?')} to ${base}`)
+            sendJson(response, 200, result)
+          } else {
+            sendJson(response, 400, result)
+          }
+        } catch (error) {
+          sendJson(response, 500, { ok: false, error: error instanceof Error ? error.message : String(error) })
         }
       },
     }),
@@ -6958,7 +6992,7 @@ export function mountMarketRoutes(
           // Same door, one notch wider for the desktop proxy (#903): the
           // card hides a remove button that could only ever answer 403.
           selfUninstallReachable: selfUninstallReachableFrom(request),
-          selfManaged: !selfBundledByHost() && (installed.dshmarket !== undefined || installed['dsh-market'] !== undefined),
+          selfManaged: !selfBundledByHost() && (installed['testagent-dsh-market'] !== undefined || installed.dshmarket !== undefined || installed['dsh-market'] !== undefined),
           selfHostBundled: selfBundledByHost(),
           // Whether POST /dsh-market/reload-self can swap a newer build of the
           // market in without restarting DSH. The page that has just loaded a
@@ -7556,6 +7590,49 @@ export function mountMarketRoutes(
               sendJson(response, 403, { error: '你的组织不允许更新这个插件 / your organization does not allow updating this plugin' })
               return
             }
+            // Enterprise offline update: the installed package is a file: cache
+            // entry that came from the internal offline source. Resolve the new
+            // release from that source, download and verify its tarball, then
+            // continue through the ordinary update path with a local file target
+            // (no registry access).
+            let offlineUpdate: { entry: RegistryPlugin; file: string } | null = null
+            if (!restore && isOfflineCacheSpec(spec)) {
+              try {
+                const registry = await loadRegistry()
+                const entry = findOfflineSourceEntry(registry.plugins, name)
+                if (entry === undefined) {
+                  sendJson(response, 400, { error: `离线源里找不到「${name}」，无法更新。 / The offline source no longer lists "${name}", so it cannot be updated.` })
+                  return
+                }
+                if (!entryAllowed(entry, policy.allow, policy.deny)) {
+                  sendJson(response, 403, { error: '你的组织不允许更新这个插件 / your organization does not allow updating this plugin' })
+                  return
+                }
+                const installedVersion = readInstalledVersion(config.profile, name, activeProfileDir)
+                const nextVersion = typeof entry.version === 'string' && entry.version !== '' ? entry.version : null
+                if (installedVersion === null || nextVersion === null) {
+                  sendJson(response, 400, { error: '无法确认已安装版本或离线源版本，未执行更新。 / The installed or offline-source version could not be determined; nothing was updated.' })
+                  return
+                }
+                if (!isUpgrade(installedVersion, nextVersion)) {
+                  invalidateUpdates()
+                  if (installedVersion === nextVersion) {
+                    sendJson(response, 200, { ok: true, skipped: 'current', name, version: installedVersion })
+                  } else {
+                    sendJson(response, 400, { error: `离线源里的版本 ${nextVersion} 不比已装的 ${installedVersion} 新，未执行更新。 / The offline source offers ${nextVersion}, which is not newer than the installed ${installedVersion}; nothing was changed.` })
+                  }
+                  return
+                }
+                const file = await materializeOfflineTarball(entry)
+                offlineUpdate = { entry, file }
+                logEvent('info', 'update', `${name}: offline update ${installedVersion} -> ${nextVersion} (${file})`)
+              } catch (error) {
+                const message = error instanceof Error ? error.message : String(error)
+                logEvent('warn', 'update', `${name}: offline update lookup failed: ${message}`)
+                sendJson(response, 502, { error: `离线更新包下载或校验失败：${message} / could not download or verify the offline update tarball: ${message}` })
+                return
+              }
+            }
             if (restore && !isLocalSpec(spec)) {
               sendJson(response, 400, { error: 'restore 只适用于 link:/file: 的本地开发安装。 / Restore only applies to locally developed link:/file: installs.' })
               return
@@ -7565,7 +7642,7 @@ export function mountMarketRoutes(
               return
             }
             const originalLink = restore && spec.toLowerCase().startsWith('link:') ? spec : null
-            if (isLocalSpec(spec)) {
+            if (offlineUpdate === null && isLocalSpec(spec)) {
               if (!restore) {
                 sendJson(response, 400, { error: 'locally linked plugins update from their checkout' })
                 return
@@ -7711,7 +7788,7 @@ export function mountMarketRoutes(
               && !/[:/\\]/.test(spec)
             // Curated floating archives remain archives. Other non-Git
             // sources retain the existing repo-bound npm migration checks.
-            const usesNpmUpdateTarget = !restore && !isGit && releaseUpdate === null
+            const usesNpmUpdateTarget = !restore && !isGit && releaseUpdate === null && offlineUpdate === null
             // #768: an archive URL carries no registry identity, so
             // name@<tag> would not update this install — it would replace it
             // with whatever package shares its name. Only proceed when a
@@ -8019,6 +8096,7 @@ export function mountMarketRoutes(
             let target = restore
               ? (NPM_NAME_RE.test(spec) ? `${spec}@${restorePin ?? tag}` : await acceleratedTarget(spec, region))
               : releaseUpdate !== null ? releaseUpdate.target
+              : offlineUpdate !== null ? `file:${offlineUpdate.file}`
               : usesNpmUpdateTarget
                 ? (expectedNpmVersion !== null ? `${name}@${expectedNpmVersion}` : `${name}@${tag}`)
                 : genericGitTarget !== null
@@ -8115,7 +8193,7 @@ export function mountMarketRoutes(
                   ? false
                   : usesNpmUpdateTarget
                     ? expectedNpmVersion !== null
-                    : /^https?:/i.test(target)
+                    : /^https?:\/\/|^file:/i.test(target)
                       || githubCommitOfTarget(target) !== null
                       || gitCommitOfTarget(target) !== null
                 if (!exact) {
@@ -8159,7 +8237,7 @@ export function mountMarketRoutes(
             const lockfileCapture = captureProfileLockfile()
             const previousVersionZh = beforeVersion === null ? '更新前版本未知' : `更新前版本为 v${beforeVersion}`
             const previousVersionEn = beforeVersion === null ? 'the previous version is unknown' : `the previous version was v${beforeVersion}`
-            let rollbackPlan: UpdateRollbackPlan = restore
+            let rollbackPlan: UpdateRollbackPlan = restore || offlineUpdate !== null
               ? { available: true, source: { kind: 'manifest' } }
               : !lockfileCapture.ok
                 ? { available: false, detail: lockfileCapture.detail }
@@ -8795,6 +8873,22 @@ export function mountMarketRoutes(
                   : `${mismatchZh}；回滚未能验证恢复原版本（${rollback.detail ?? 'unknown'}）。 / ${mismatchEn}; restoration of the previous build could not be verified (${rollback.detail ?? 'unknown'}).`
                 logEvent('error', 'update-version',
                   `${name}: ${versionFailureCode} before=${beforeVersion ?? 'unknown'} expected=${expectedNpmVersion ?? 'unknown'} actual=${afterVersion ?? 'unknown'}${rollback.ok ? '; previous build restored' : `; rollback failed: ${rollback.detail ?? 'unknown'}`}`)
+              }
+            }
+            if (ok && offlineUpdate !== null) {
+              const expectedOffline = typeof offlineUpdate.entry.version === 'string' ? offlineUpdate.entry.version : null
+              const afterVersion = readInstalledVersion(config.profile, name, activeProfileDir)
+              if (expectedOffline !== null && afterVersion !== expectedOffline) {
+                ok = false
+                versionFailureCode = 'RESOLVED_VERSION_MISMATCH'
+                const rollback = await rollbackAttemptBuild()
+                rollbackOk = rollback.ok
+                rollbackDetail = rollback.detail
+                versionFailureError = rollback.ok
+                  ? `${name} 离线更新目标为 v${expectedOffline}，但实际安装为 v${afterVersion ?? 'unknown'}；已自动恢复原版本。 / ${name} targeted v${expectedOffline} offline but installed v${afterVersion ?? 'unknown'}; the previous build was restored.`
+                  : `${name} 离线更新目标为 v${expectedOffline}，但实际安装为 v${afterVersion ?? 'unknown'}；回滚未能验证恢复原版本（${rollback.detail ?? 'unknown'}）。 / ${name} targeted v${expectedOffline} offline but installed v${afterVersion ?? 'unknown'}; restoration of the previous build could not be verified (${rollback.detail ?? 'unknown'}).`
+                logEvent('error', 'update-version',
+                  `${name}: ${versionFailureCode} before=${beforeVersion ?? 'unknown'} expected=${expectedOffline} actual=${afterVersion ?? 'unknown'}${rollback.ok ? '; previous build restored' : `; rollback failed: ${rollback.detail ?? 'unknown'}`}`)
               }
             }
             // The new build has to be loadable (#159). pnpm exits 0 for any
@@ -9597,7 +9691,7 @@ export function mountMarketRoutes(
               return
             }
             const installed = readInstalled(config.profile, activeProfileDir)
-            const selfName = ['dshmarket', 'dsh-market'].find(candidate => installed[candidate] !== undefined)
+            const selfName = ['testagent-dsh-market', 'dshmarket', 'dsh-market'].find(candidate => installed[candidate] !== undefined)
             if (selfName === undefined) {
               sendJson(response, 400, { error: 'the market is not an installed dependency of this profile' })
               return
@@ -10027,7 +10121,7 @@ export function mountMarketRoutes(
             // has a concrete thing to go fix, so an override would only help
             // them break their next boot.
             const force = body.force === true
-            if (name === 'dsh-market' || name === 'dshmarket') {
+            if (name === 'dsh-market' || name === 'dshmarket' || name === 'testagent-dsh-market') {
               sendJson(response, 400, { error: 'the market cannot uninstall itself; use the dsh CLI' })
               return
             }
@@ -10342,7 +10436,7 @@ export function mountMarketRoutes(
               sendJson(response, 400, { error: 'Nothing removed. The plugin name is invalid. Refresh the installed list and try again. / 移除失败。插件名无效。请刷新已安装列表后重试。' })
               return
             }
-            if (name === 'dsh-market' || name === 'dshmarket' || INBOX_BUNDLES.has(name)) {
+            if (name === 'dsh-market' || name === 'dshmarket' || name === 'testagent-dsh-market' || INBOX_BUNDLES.has(name)) {
               sendJson(response, 400, { error: 'This declaration is protected because DSH or the Market uses it. Manage it under Plugins. / 此声明供 DSH 或市场使用，已保留。请到「插件」页管理。' })
               return
             }
@@ -10572,7 +10666,23 @@ export function mountMarketRoutes(
               logEvent('info', 'install', `${entry.name}: dist-tag ${wanted} resolves to ${resolved}`)
               requestedVersion = resolved
             }
-            const plainTarget = installTargetFor(entry)
+            // An enterprise offline source entry delivers an artifact whose
+            // dependency closure is bundled. Fetch and verify it first, then
+            // install it from the local cache as a normal file: target.
+            const offlineTarballUrl = remoteOfflineTarballOf(entry)
+            let offlineLocal: string | null = null
+            if (offlineTarballUrl !== null) {
+              try {
+                offlineLocal = await materializeOfflineTarball(entry)
+                logEvent('info', 'install', `${entry.name}: downloaded offline artifact ${offlineTarballUrl}`)
+              } catch (error) {
+                const message = error instanceof Error ? error.message : String(error)
+                logEvent('warn', 'install', `${entry.name}: offline artifact download failed: ${message}`)
+                sendJson(response, 502, { error: `离线插件包下载失败：${message} / could not download the offline plugin tarball: ${message}` })
+                return
+              }
+            }
+            const plainTarget = offlineLocal !== null ? `file:${offlineLocal}` : installTargetFor(entry)
             if (plainTarget === null) {
               sendJson(response, 400, { error: 'unsupported source url' })
               return
@@ -11340,6 +11450,3 @@ export function mountMarketRoutes(
     await Promise.all([discoveryManifests.dispose(), githubDiscoveryManifests.dispose()])
   }
 }
-
-
-

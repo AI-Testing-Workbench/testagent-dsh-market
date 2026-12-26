@@ -36,6 +36,7 @@ import { expandHomePath } from './home-paths.ts'
 import { logEvent } from './log.ts'
 import { marketFetch } from './net.ts'
 import { isInsideOfflineRoot, resolveBundleFile } from './offline.ts'
+import { OFFLINE_SOURCE_ID, OFFLINE_SOURCE_LABEL, offlineSourceIndexUrl } from './offline-source.ts'
 import {
   asLabel, CATALOG_ID_RE, expandEnv, getPolicy, globMatch, pinnedVersion, PUBLIC_SOURCE_ID, type LocalizedLabel, type Policy,
 } from './policy.ts'
@@ -98,6 +99,35 @@ export interface ExtraSource {
 
 let userCatalogs: UserCatalog[] = []
 
+/** Offline source configured by the composition (cordis.yml `offlineSource`). */
+let configuredOfflineSource: string | null = null
+/** Offline source saved by the user in the settings card (per-profile state). */
+let userOfflineSource: string | null = null
+
+/** Install or clear the composition's offline source; returns the previous value. */
+export function setConfiguredOfflineSource(value: string | null): string | null {
+  const previous = configuredOfflineSource
+  const normalized = typeof value === 'string' && value.trim() !== '' ? value.trim() : null
+  configuredOfflineSource = normalized === previous ? configuredOfflineSource : normalized
+  return previous
+}
+
+/** Install or clear the user's saved offline source. */
+export function setUserOfflineSource(value: string | null): void {
+  userOfflineSource = typeof value === 'string' && value.trim() !== '' ? value.trim() : null
+}
+
+/** What the settings card and routes need to know about the offline source. */
+export function offlineSourceStatus(): { url: string | null; locked: boolean; available: boolean } {
+  const policy = getPolicy()
+  const lockedUrl = policy.offlineSource ?? configuredOfflineSource
+  const envUrl = typeof process.env.DSH_MARKET_OFFLINE_SOURCE === 'string' && process.env.DSH_MARKET_OFFLINE_SOURCE.trim() !== ''
+    ? process.env.DSH_MARKET_OFFLINE_SOURCE.trim()
+    : null
+  const url = lockedUrl ?? envUrl ?? (policy.userCatalogs ? userOfflineSource : null)
+  return { url, locked: lockedUrl !== null || envUrl !== null, available: policy.userCatalogs || lockedUrl !== null || envUrl !== null }
+}
+
 /** Replace the user's saved catalogs (read from the profile's market state). */
 export function setUserCatalogs(list: readonly UserCatalog[]): void {
   userCatalogs = [...list]
@@ -159,14 +189,32 @@ export function catalogConfig(): CatalogConfig {
       if (!taken.has(entry.id)) extras.push(userSource(entry))
     }
   }
-  const active = extras.length > 0 || !policy.publicCatalog || policy.allow !== null || policy.deny.length > 0 || Object.keys(policy.pins).length > 0
+  const offline = offlineSourceStatus()
+  const offlineIndex = offline.url === null ? null : offlineSourceIndexUrl(offline.url)
+  if (offlineIndex !== null) {
+    const token = policy.offlineSourceToken
+      ?? (typeof process.env.DSH_MARKET_OFFLINE_SOURCE_TOKEN === 'string' && process.env.DSH_MARKET_OFFLINE_SOURCE_TOKEN.trim() !== ''
+        ? process.env.DSH_MARKET_OFFLINE_SOURCE_TOKEN.trim()
+        : null)
+    extras.unshift({
+      id: OFFLINE_SOURCE_ID,
+      kind: offline.locked ? 'policy' : 'user',
+      label: OFFLINE_SOURCE_LABEL,
+      url: offlineIndex,
+      headers: token === null ? {} : { Authorization: `Bearer ${token}` },
+    })
+  }
+  // An enterprise offline source replaces the outside world: keeping the
+  // public catalog on would still reach the internet on every load.
+  const publicEnabled = policy.publicCatalog && offlineIndex === null
+  const active = extras.length > 0 || !publicEnabled || policy.allow !== null || policy.deny.length > 0 || Object.keys(policy.pins).length > 0
   return {
     policy,
-    publicEnabled: policy.publicCatalog,
+    publicEnabled,
     extras,
     active,
     signature: JSON.stringify([
-      policy.publicCatalog, policy.allow, policy.deny, policy.pins,
+      publicEnabled, policy.allow, policy.deny, policy.pins,
       extras.map(source => [source.id, source.url ?? null, source.file ?? null, source.headers]),
     ]),
   }
@@ -618,10 +666,23 @@ function cleanEntries(value: unknown, baseDir?: string, sourceUrl?: string): { p
     // the catalog's own directory, and kept as an absolute path the install
     // reads. The request never names a path; a bad one skips the entry.
     let offlineTarball: string | undefined
-    if (typeof declaredTarball === 'string' && baseDir !== undefined && !/^https?:/iu.test(declaredTarball)) {
-      const resolved = resolveBundleFile(baseDir, declaredTarball)
-      if (resolved === null) { skipped += 1; continue }
-      offlineTarball = resolved
+    let remoteTarball: string | undefined
+    if (typeof declaredTarball === 'string') {
+      const declared = declaredTarball.trim()
+      if (/^https?:\/\//iu.test(declared)) {
+        remoteTarball = declared
+      } else if (baseDir !== undefined) {
+        const resolved = resolveBundleFile(baseDir, declaredTarball)
+        if (resolved === null) { skipped += 1; continue }
+        offlineTarball = resolved
+      } else if (sourceUrl !== undefined && declared !== '') {
+        try {
+          const resolved = new URL(declared, sourceUrl).href
+          if (/^https?:\/\//iu.test(resolved)) remoteTarball = resolved
+        } catch {
+          // An unusable relative tarball path leaves the entry without one.
+        }
+      }
     }
     const git = normalizeGitSpec(entry.git)
     if (entry.git !== undefined && git === null) { skipped += 1; continue }
@@ -638,7 +699,7 @@ function cleanEntries(value: unknown, baseDir?: string, sourceUrl?: string): { p
       npm,
       install: typeof entry.install === 'string' && entry.install !== '' ? entry.install : npm ?? name,
       added: typeof entry.added === 'string' ? entry.added : today,
-      ...(typeof declaredTarball === 'string' && offlineTarball === undefined ? { tarball: declaredTarball } : {}),
+      ...(remoteTarball === undefined ? {} : { tarball: remoteTarball }),
       ...(offlineTarball === undefined ? {} : { offlineTarball }),
       ...(git === null ? {} : { git }),
       ...(screenshots.length === 0 ? {} : { screenshots }),

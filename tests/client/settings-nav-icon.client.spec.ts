@@ -29,7 +29,7 @@ import { MARK_BLOCK_RADIUS, MARK_BLOCK_SIZE, MARK_GRID_BLOCKS, MARK_PLUG_BLOCK }
 /** The shell's own fallback glyph, as the row receives it. */
 const GEAR = '<svg class="VOzbGW_navIcon" viewBox="0 0 16 16"></svg>'
 
-const STYLESHEET_SELECTOR = 'style[data-plugin-css="dshmarket/settings-nav-icon"]'
+const STYLESHEET_SELECTOR = 'style[data-plugin-css="testagent-dsh-market/settings-nav-icon"]'
 
 /** Let the MutationObserver's queued sync run. */
 const flush = () => new Promise<void>(resolve => { setTimeout(resolve, 0) })

@@ -38,6 +38,10 @@ export interface RegistryPlugin {
   description: Record<string, string>
   npm?: string | null
   tarball?: string | null
+  /** SHA-256 of a tarball delivered by an internal offline source. */
+  sha256?: string | null
+  /** Byte size of a tarball delivered by an internal offline source. */
+  size?: number | null
   stars?: number | null
   starsCheckedAt?: string | null
   /** All public Release assets in this repository, lifetime count; never npm's window. */
@@ -407,7 +411,7 @@ async function loadMerged(region: Region, config: ReturnType<typeof catalogConfi
     status: publicResult === null ? 'off' : publicRegistry !== null ? 'ok' : 'failed',
     count: publicRegistry?.plugins.length ?? 0,
     skipped: 0,
-    locked: config.policy.publicCatalog === false,
+    locked: config.policy.publicCatalog === false || !config.publicEnabled,
     ...(publicResult !== null && 'error' in publicResult
       ? { error: { code: 'network' as const, detail: (publicResult.error instanceof Error ? publicResult.error.message : String(publicResult.error)).slice(0, 400) } }
       : {}),
@@ -662,4 +666,3 @@ export function describeFetchFailure(
   }
   return parts.join(' · ')
 }
-

@@ -40,12 +40,10 @@
 ```
 
 - `deny` 支持 `*` 通配符，可匹配插件条目 `name`、npm 包名（如 `@scope/*`）或 GitHub `owner/repo`（含 `/` 且不以 `@` 开头）。
-- `deny` 优先级始终高于 `allow`：命中的插件会在发现页、搜索、AI 推荐中彻底隐藏，同时安装、更新、来源迁移和兼容性搜索接口一律返回 `403`。
 - `sponsors: false` 会同时隐藏右上角赞助商条/悬停卡片，以及「最新上架」里的赞助置顶插件和赞助标记；普通用户默认保持原样，完全无感。
 
 ### 场景 B：Awesome 公开源 + 叠加企业内部插件源
 
-在保留 Awesome 公开目录的基础上叠加企业内部目录。打开市场后，内部插件会自动排在最前并带来源标签，同名/同仓库插件由私有源覆盖公开源，且 AI 搜索和 `/find-plugin` 也会一并检索内部插件：
 
 ```json
 {
@@ -128,7 +126,6 @@ plugins:
   dshmarket:
     profile: web                     # 指定目标 profile（默认自动识别）
     policy: /opt/my-dsh/policy.json  # 随应用附带的 policy.json 绝对路径（可选）
-    findPluginCommand: true          # 设为 false 可从斜杠菜单隐藏 /find-plugin
     allowRestart: true               # 允许在 dsh web 里显示重启按钮
     maxSnapshots: 10                 # profile 快照保留份数
     region: china                    # 可选初始下载区域：global | china

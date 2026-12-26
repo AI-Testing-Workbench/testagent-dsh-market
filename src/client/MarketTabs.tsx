@@ -30,8 +30,6 @@ import type { MarketRenderCtx } from './market-render.tsx'
 import type { MarketSyncCtx } from './market-sync.ts'
 import type { MarketOperationsCtx } from './market-operations.ts'
 import type { MarketSectionProps } from './market-types.ts'
-import { useAiSearch } from './AiSearch.tsx'
-import { AiRecommend } from './AiRecommend.tsx'
 import { useDirectoryPickerAvailable } from './host-directory-picker.ts'
 
 type MarketGoneNoticeCtx = { props: MarketSectionProps }
@@ -575,29 +573,13 @@ export function DiscoverTab({ c }: { c: DiscoverTabCtx }) {
   const data = catalog ?? catalogPreview
   const recentRowRef = useRef<HTMLDivElement | null>(null)
   const failedSources = useFailedSources()
-  const aiSearch = useAiSearch(t)
-  // AI picks resolved to the catalog's own entries (by repository URL: names
-  // are not unique), in the model's order, drawn exactly like ordinary results.
-  const aiMatches = useMemo(() => {
-    if (aiSearch.picks === null || catalog === null) return null
-    const byUrl = new Map(catalog.plugins.map(plugin => [plugin.url, plugin]))
-    return aiSearch.picks.flatMap(pick => {
-      const plugin = byUrl.get(pick.url)
-      return plugin === undefined ? [] : [plugin]
-    })
-  }, [aiSearch.picks, catalog])
-  // Both lists contain the catalog objects, including matches by installed alias.
-  const aiPlugins = aiMatches?.filter(plugin => !c.blockedPlugins.includes(plugin)) ?? null
-  // Demand and the summary follow the displayed list, before filtering:
-  // hiding an incompatible pick must not remove its own verdict.
-  const discoverCandidates = aiPlugins ?? c.discoverCandidates
+  const discoverCandidates = c.discoverCandidates
   const pageHostPackages = [...new Set(discoverCandidates.map(hostCompatibilityKey).filter(key => key !== null))]
   const pageVerdicts = discoverCandidates.map(hostVerdict)
   const loadedHostPackages = pageHostPackages.filter(key => hostCompatibility[key] !== undefined).length
   const hostHiddenCount = pageVerdicts.filter(verdict => verdict?.status === 'incompatible').length
   const hostUnavailableCount = pageVerdicts.filter(verdict => verdict?.basis === 'unavailable').length
   useCompatibilityDemand(catalog, pageHostPackages)
-  const visiblePicks = aiPlugins?.filter(c.compatible) ?? null
   return (
     data === null || (loadError !== null && catalogPreview === null)
       ? <CatalogStatus c={c} />
@@ -614,7 +596,7 @@ export function DiscoverTab({ c }: { c: DiscoverTabCtx }) {
               <div ref={setCatsSentinel} />
               <div className={css.stickyHead}>
               <div className={css.tabSearchRow}>
-                <SearchInput key="discover" resetToken={discoverSearchReset} className={css.tabSearch} placeholder={t('searchPh')} value={q} onCommit={setQ} t={t} ai={aiSearch.mode} />
+                <SearchInput key="discover" resetToken={discoverSearchReset} className={css.tabSearch} placeholder={t('searchPh')} value={q} onCommit={setQ} t={t} />
                 <FilterMenu
                   sortField={sortField}
                   sortDir={sortDir}
@@ -628,8 +610,6 @@ export function DiscoverTab({ c }: { c: DiscoverTabCtx }) {
                   t={t}
                 />
               </div>
-              {/* The AI line belongs to the search box: right under it, above the chips. */}
-              {aiSearch.status}
               <div className={css.cats}>
                 <div className={css.catsRow}>
                 {/* The height cap belongs to the MEASURING pass only: that pass
@@ -698,7 +678,7 @@ export function DiscoverTab({ c }: { c: DiscoverTabCtx }) {
               </div>
               </div>
               <SourceProblems sources={failedSources} lang={lang} t={t} onRetry={() => { void loadCatalog() }} />
-              {aiPlugins === null && hasRecent && (recentHidden
+              {hasRecent && (recentHidden
                 ? <button type="button" className={css.recentShow} onClick={showRecent}>
                     <IconChevronRightOutline14 size={14} />{t('recentShow')}
                   </button>
@@ -729,15 +709,7 @@ export function DiscoverTab({ c }: { c: DiscoverTabCtx }) {
                     </div>
                   </section>
               )}
-              {aiPlugins === null && q.trim() === '' && cat === 'all' && source === 'all'
-                && timeRange === 'all' && sortField === 'downloads' && sortDir === 'desc' && (
-                <AiRecommend t={t} lang={lang} plugins={data.plugins} render={items => <Masonry items={items} render={plugin => pluginCard(plugin)} />} />
-              )}
-              {visiblePicks !== null
-                ? (visiblePicks.length === 0
-                    ? <EmptyResults message={aiPlugins?.length ? 'hostFilterEmpty' : aiMatches?.length ? 'blockedFilteredEmpty' : 'aiSearchEmpty'} t={t} />
-                    : <Masonry items={visiblePicks} render={plugin => pluginCard(plugin)} />)
-                : pagePlugins.length === 0
+              {pagePlugins.length === 0
                 ? <EmptyResults message={basePage.length > 0 ? 'hostFilterEmpty' : pluginsAll.length > 0 ? 'blockedFilteredEmpty' : 'empty'} t={t}
                     onClear={data.plugins.length > 0 && (q !== '' || cat !== 'all' || source !== 'all' || timeRange !== 'all' || compatibleWithHost) ? () => {
                       setQ(''); resetDiscoverSearch(value => value + 1)
@@ -746,7 +718,7 @@ export function DiscoverTab({ c }: { c: DiscoverTabCtx }) {
                     } : undefined}
                   />
                 : <Masonry items={pagePlugins} render={plugin => pluginCard(plugin)} />}
-              {aiPlugins === null && pluginsUnblocked.length > 0 && (surface === 'plugins'
+              {pluginsUnblocked.length > 0 && (surface === 'plugins'
                 ? <LoadMore more={discoverMore.more} onLoad={discoverMore.loadMore} t={t} />
                 : <Pager currentPage={currentPage} totalPages={totalPages} pageSize={pageSize}
                     onGoToPage={goToPage} onChangePageSize={changePageSize} t={t} />)}

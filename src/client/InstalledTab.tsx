@@ -551,7 +551,7 @@ export function InstalledTab({ c }: { c: InstalledTabCtx }) {
                         </span>
                         {entry?.deprecated === true && <span className={css.depBadge}>{t('deprecatedBadge')}</span>}
                       </div>
-                      {(!missing || act?.state === 'missing') && name !== 'dsh-market' && name !== 'dshmarket' && (
+                      {(!missing || act?.state === 'missing') && name !== 'dsh-market' && name !== 'dshmarket' && name !== 'testagent-dsh-market' && (
                         <span className={css.irowMenu}>{renderInstalledBlockMenu(name)}</span>
                       )}
                       </div>

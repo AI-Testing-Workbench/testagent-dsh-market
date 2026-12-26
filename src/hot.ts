@@ -568,6 +568,13 @@ export interface MarketState {
   buildEnv?: Record<string, string>
 
   /**
+   * Enterprise offline plugin source address saved from the settings card.
+   * Absent means "no user-configured source"; explicit undefined clears it.
+   * A policy or composition value takes precedence and locks this one out.
+   */
+  offlineSource?: string
+
+  /**
    * When this market installed or last updated each package (#1142/#1121).
    *
    * A row in the installed list has no time of its own. `node_modules/<pkg>`
@@ -880,6 +887,7 @@ export function readMarketState(profileDir: string): MarketState {
       regionAuto?: unknown
       githubProxy?: unknown
       buildEnv?: unknown
+      offlineSource?: unknown
       notes?: unknown
       favorites?: unknown
       userCatalogs?: unknown
@@ -912,6 +920,7 @@ export function readMarketState(profileDir: string): MarketState {
     const userCatalogs = userCatalogsFromUnknown(state.userCatalogs)
     const brokenPlugins = brokenPluginsFromUnknown(state.brokenPlugins)
     const installTimes = installTimesFromUnknown(state.installTimes)
+    const offlineSource = typeof state.offlineSource === 'string' && state.offlineSource.trim() !== '' ? state.offlineSource.trim() : undefined
     // The order and the map are two halves of one fact, and a state file can
     // carry them out of step (#964): the UI then lists a group the routes
     // cannot find, so "assign to" and even "delete" answer group-not-found
@@ -948,6 +957,7 @@ export function readMarketState(profileDir: string): MarketState {
       ...(typeof state.settingsSection === 'boolean' ? { settingsSection: state.settingsSection } : {}),
       ...(state.pluginsTab === false ? { pluginsTab: false } : {}),
       buildEnv: buildEnvFromUnknown(state.buildEnv),
+      ...(offlineSource === undefined ? {} : { offlineSource }),
     }
   } catch (error) {
     // An unreadable state file is the profile's whole market state gone: every
@@ -1070,6 +1080,9 @@ function writeState(profileDir: string, state: MarketState, ownStamps: boolean):
   const pluginsTab = Object.prototype.hasOwnProperty.call(state, 'pluginsTab')
     ? state.pluginsTab
     : onDisk.pluginsTab
+  const offlineSource = Object.prototype.hasOwnProperty.call(state, 'offlineSource')
+    ? state.offlineSource
+    : onDisk.offlineSource
   publishFile(stateFile(profileDir), JSON.stringify({
     disabled: [...state.disabled],
     groups: state.groups,
@@ -1110,6 +1123,7 @@ function writeState(profileDir: string, state: MarketState, ownStamps: boolean):
     // Omitted while not saved, so a card that was never touched keeps
     // inheriting the composition's buildEnv on every boot.
     ...(state.buildEnv === undefined ? {} : { buildEnv: state.buildEnv }),
+    ...(typeof offlineSource === 'string' && offlineSource.trim() !== '' ? { offlineSource: offlineSource.trim() } : {}),
   }))
 }
 

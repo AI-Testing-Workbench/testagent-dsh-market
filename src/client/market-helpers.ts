@@ -179,6 +179,9 @@ export function localPathOf(spec: string): string | null {
  */
 export function isLocalDev(spec: string, status: UpdateStatus | undefined): boolean {
   if (status?.kind === 'generation' || isGenerationSpec(spec)) return false
+  // Installed from the enterprise offline source cache: it is a managed
+  // install with its own update feed, not a local development checkout.
+  if (status?.offline === true) return false
   return /^(?:link|file):/i.test(spec) || status?.kind === 'linked'
 }
 

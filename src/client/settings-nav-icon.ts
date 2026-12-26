@@ -139,8 +139,8 @@ export function installSettingsNavIcon(ctx: NavIconContext, resolveLabel: () => 
   let dispose = () => {}
   ctx.effect(() => {
     const tag = document.createElement('style')
-    tag.dataset.plugin = 'dshmarket'
-    tag.dataset.pluginCss = 'dshmarket/settings-nav-icon'
+    tag.dataset.plugin = 'testagent-dsh-market'
+    tag.dataset.pluginCss = 'testagent-dsh-market/settings-nav-icon'
     tag.textContent = navIconCss(marketMaskUrl())
     document.head.appendChild(tag)
 

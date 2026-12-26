@@ -2,7 +2,6 @@
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 import { compareMarketVersions, readMarketJson, requestSelfReload, serverIsBehind } from '../../src/client/client-version.ts'
-import { AiRecommend } from '../../src/client/AiRecommend.tsx'
 
 afterEach(() => { cleanup(); vi.unstubAllGlobals() })
 
@@ -54,13 +53,4 @@ it('hands back the server\'s own words when it cannot switch', async () => {
   const error = '新版本没能加载 / The new version could not load'
   expect(await requestSelfReload(async () => json(422, { ok: false, outcome: 'refused', error }), vi.fn())).toEqual({ ok: false, error })
   expect(await requestSelfReload(async () => new Response(null, { status: 405 }), vi.fn())).toEqual({ ok: false, error: '' })
-})
-
-it('says the server is still the old version when the recommendation route is missing', async () => {
-  vi.stubGlobal('fetch', vi.fn(() => Promise.resolve(new Response(null, { status: 405 }))))
-  render(<AiRecommend t={(k: string) => k} lang="zh" plugins={[]} render={() => null} />)
-  fireEvent.click(screen.getByRole('button', { name: 'recTrigger' }))
-  await waitFor(() => screen.getByText('staleServer'))
-  expect(screen.queryByText(/JSON/)).toBeNull()
-  expect(screen.queryByRole('button', { name: 'recRetry' })).toBeNull()
 })
